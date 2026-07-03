@@ -24,6 +24,11 @@ python-dotenv>=1.0,<2.0   # lectura de .env
 # --- Notebooks ---
 jupyterlab>=4.0,<5.0      # entorno interactivo para notebooks
 
+# --- Serving (Fase 6.2) ---
+fastapi>=0.110,<1.0       # API HTTP de predicciones (/predict, /health)
+uvicorn>=0.29,<1.0        # servidor ASGI para la API
+httpx>=0.27,<1.0          # cliente HTTP: lo usa el TestClient de FastAPI en tests
+
 # --- Testing ---
 pytest>=8.0,<9.0          # framework de tests unitarios
 

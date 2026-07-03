@@ -1,0 +1,14 @@
+# Dependencias MINIMAS para la imagen de serving (Containerfile).
+# Subconjunto de requirements.txt: solo lo que la API necesita en runtime.
+# Fuera quedan notebooks, visualización, SHAP y pytest: no corren en el
+# contenedor y engordarian la imagen sin motivo.
+
+numpy>=1.26,<2.0          # dependencia de los modelos serializados
+pandas>=2.1,<3.0          # armado de la matriz de features del request
+scikit-learn>=1.4,<2.0    # pipelines serializados (preprocesamiento)
+lightgbm>=4.0,<5.0        # el regresor de los modelos registrados
+pyyaml>=6.0,<7.0          # lectura de configs/experiment.yaml
+python-dotenv>=1.0,<2.0   # lectura de .env (si existe)
+joblib>=1.3,<2.0          # deserialización de artefactos del registry
+fastapi>=0.110,<1.0       # API HTTP
+uvicorn>=0.29,<1.0        # servidor ASGI

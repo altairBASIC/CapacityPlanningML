@@ -13,21 +13,30 @@ proyecto-ml/
 │   ├── raw/                 # datos crudos (no versionados)
 │   └── processed/           # datos procesados / caché Parquet
 ├── informe/                 # informe final del proyecto
+├── informe/
+│   └── arquitectura.md      # sistema completo y capa de decisión (Fase 6.4)
+├── models/                  # model registry: versiones + model cards (no versionado)
 ├── notebooks/
 │   ├── 01_eda.ipynb         # exploración de datos
 │   ├── 02_modelado.ipynb    # comparativa de modelos
-│   └── 03_interpretabilidad.ipynb  # SHAP y feature importance
+│   ├── 03_interpretabilidad.ipynb  # SHAP y feature importance
+│   └── 04_incertidumbre.ipynb      # cuantiles, cobertura y decision p90
 ├── src/
 │   ├── config.py            # carga de configuración (YAML + .env)
 │   ├── synthetic_data.py    # generador de datos sintéticos (reemplazable, ver más abajo)
 │   ├── data.py              # carga y caché de datos
 │   ├── features.py          # ingeniería de features
-│   ├── models.py            # interfaz uniforme de modelos
+│   ├── models.py            # interfaz uniforme de modelos (media + cuantiles)
 │   ├── evaluation.py        # métricas y validación temporal
-│   └── inference.py         # predicción batch y simulación what-if
+│   ├── inference.py         # predicción batch y simulación what-if
+│   ├── registry.py          # model registry: versionado + model cards
+│   ├── train.py             # entrena y registra los modelos finales
+│   └── api.py               # API de serving (FastAPI)
 ├── tests/                   # tests unitarios
+├── Containerfile            # imagen de serving para Podman
+├── requirements.txt         # dependencias de desarrollo
+├── requirements-serving.txt # subconjunto minimo para la imagen de serving
 ├── .env.example             # plantilla de variables de entorno
-├── requirements.txt         # dependencias del proyecto
 └── README.md
 ```
 
@@ -88,7 +97,11 @@ Esto permite:
 | 2 | Modelado comparativo | Completada |
 | 3 | Interpretabilidad | Completada |
 | 4 | Capa de inferencia | Completada |
-| 5 | Tests y cierre | Pendiente |
+| 6.1 | Incertidumbre (regresión cuantílica) | Completada |
+| 6.2 | Serving contenedorizado (FastAPI + Podman) | Completada |
+| 6.3 | Model registry | Completada |
+| 6.4 | Capa de decisión (diseño) | Documentada |
+| 5 | Tests y cierre | Completada |
 
 ## Resultados principales (datos sintéticos)
 
@@ -99,6 +112,11 @@ Esto permite:
 - Interpretabilidad (SHAP): el consumo de mañana se explica sobre todo por el
   lag de 28 días (nivel + fase semanal + fase mensual en una sola feature) y el
   valor de ayer. Detalle en `notebooks/03_interpretabilidad.ipynb`.
+- Incertidumbre: modelos cuantílicos p10/p50/p90 (LightGBM con
+  `objective="quantile"`); cobertura empírica del intervalo p10-p90 en test:
+  72.5% contra 80% nominal, reportada y discutida en
+  `notebooks/04_incertidumbre.ipynb`. Para decisiones de compra, el numero
+  relevante es el p90 (peor caso razonable), no la media.
 
 ## Capa de inferencia
 
@@ -116,6 +134,55 @@ La equivalencia numérica entre las versiones vectorizadas y una implementación
 naive de referencia (loops explícitos) está garantizada por tests
 (`tests/test_inference.py`). Parámetros (tasas, horizonte, umbral) en
 `configs/experiment.yaml`, sección `inference`.
+
+## Model registry y entrenamiento
+
+Los modelos no se guardan como .pkl sueltos: `src/registry.py` versiona cada
+modelo en `models/<version>/` junto a una model card en JSON con la metadata
+para auditarlo (fecha, features, métricas de test, hash SHA-256 de los datos,
+versiones de librerias). Sin MLflow: para un solo proyecto, un directorio
+versionado mas JSON cumple lo mismo con cero dependencias nuevas.
+
+```bash
+# Entrena el modelo central + cuantiles por target y los registra
+python -m src.train
+
+# Inspeccionar el registry desde Python
+from src.registry import list_models, load_latest
+```
+
+## API de serving
+
+`src/api.py` expone dos endpoints (FastAPI):
+
+- `GET /health`: estado + versión exacta de los modelos cargados.
+- `POST /predict`: recibe filas de features y responde media + p10/p50/p90
+  por fila. Valida las features del request contra la model card.
+
+```bash
+# Local (requiere modelos registrados: python -m src.train)
+uvicorn src.api:app --host 0.0.0.0 --port 8000
+
+curl -s localhost:8000/health
+```
+
+### Contenedor (Podman)
+
+El `Containerfile` empaqueta la API: multi-stage (la imagen final no lleva
+pip cache ni toolchain), usuario no root con permisos de grupo 0 (compatible
+con el modelo de UID arbitrario de OpenShift) y los modelos del registry
+horneados en la imagen (la versión del modelo queda atada a la versión de la
+imagen, auditable via `/health`).
+
+```bash
+python -m src.train                              # poblar models/
+podman build -t capacity-planning-api .
+podman run --rm -p 8000:8000 capacity-planning-api
+curl -s localhost:8000/health
+```
+
+Nota: si el DNS del host esta roto o restringido (comun en WSL o redes
+corporativas), agregar `--dns 8.8.8.8` tanto al `build` como al `run`.
 
 ## Datos sintéticos vs. reales
 
@@ -143,9 +210,32 @@ esquema de columnas) en `data/raw/capacity_data.csv` - ningún otro archivo de
 `src/` necesita cambiar, porque `src/data.py` no sabe ni le importa si el CSV
 vino del generador o de producción.
 
-## Trabajo futuro: puesta en producción
+## Puesta en producción
 
-*(Se completará en Fase 5)*
+Lo que ya existe (Fases 6.1-6.3): incertidumbre cuantificada (p10/p50/p90 con
+cobertura verificada), model registry con model cards auditables, y una API
+contenedorizada que sirve predicciones con la versión del modelo trazable
+desde `/health`. El diseño del sistema completo - incluida la capa de
+decisión que traduce el forecast en ordenes de compra/reasignación y el
+backtesting en unidades de negocio - está en
+[informe/arquitectura.md](informe/arquitectura.md).
+
+Los siguientes pasos reales, en orden de valor:
+
+1. **Datos reales**: reemplazar el CSV sintético y re-validar la comparativa
+   de modelos (las conclusiones actuales pueden cambiar con telemetría real).
+2. **Capa de decisión**: implementar el diseño de arquitectura.md cuando
+   existan los inputs de costos (USD por nodo, penalizaciones SLA, lead
+   times). Es donde el sistema empieza a pagar por si mismo.
+3. **Backtesting de negocio**: la validación en ventana movil descrita en
+   arquitectura.md, para responder "¿cuantas saturaciones habría anticipado y
+   con cuanto aviso?".
+4. **Calibración de intervalos**: conformal prediction sobre un bloque
+   temporal de calibración para cerrar la brecha de cobertura (72.5% vs 80%).
+5. **Operación**: reentrenamiento programado (el registry ya versiona),
+   monitoreo de drift (el hash de datos de la model card detecta cambios de
+   dataset), y despliegue en OpenShift (la imagen ya cumple los requisitos de
+   UID arbitrario).
 
 ---
 

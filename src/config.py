@@ -65,6 +65,7 @@ class PathConfig:
     configs: Path
     notebooks: Path
     informe: Path
+    models: Path
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,7 @@ class ExperimentConfig:
             configs=(root / "configs").resolve(),
             notebooks=(root / "notebooks").resolve(),
             informe=(root / "informe").resolve(),
+            models=(root / "models").resolve(),
         )
 
         data_raw_cfg = raw.get("data", {})

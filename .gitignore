@@ -18,9 +18,11 @@ data/processed/*
 .vscode/
 .idea/
 
-# Artefactos de modelo
+# Artefactos de modelo (el registry versiona en disco, no en git)
 *.pkl
 *.joblib
+models/*
+!models/.gitkeep
 
 # OS
 .DS_Store

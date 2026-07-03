@@ -1,0 +1,13 @@
+# Todo lo que la imagen de serving NO necesita
+.venv/
+.git/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+data/
+notebooks/
+informe/
+tests/
+*.md
+.env
+.env.example
