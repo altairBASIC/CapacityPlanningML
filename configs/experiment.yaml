@@ -1,0 +1,101 @@
+# ============================================================
+# Configuración central del experimento
+# ============================================================
+# Toda decisión parametrizable se controla desde aquí.
+# Nunca hardcodear valores en src/ o notebooks/.
+
+# --- Datos ---
+data:
+  raw_filename: "capacity_data.csv"        # nombre del CSV crudo en data/raw/
+  date_column: "date"                       # columna de fecha en el dataset
+  target_columns:                           # variables objetivo a predecir
+    - "cpu_avg"
+    - "mem_avg"
+  group_column: "system_id"                 # columna que identifica cada sistema
+  cache_format: "parquet"                   # formato de caché intermedio
+
+# --- Datos sintéticos (Fase 1) ---
+# No hay dataset real todavía: este generador produce un CSV con el mismo
+# esquema esperado (date, system_id, cpu_avg, mem_avg) para poder construir y
+# testear el pipeline. Se reemplaza sin tocar src/ apenas exista el CSV real
+# (ver README, sección "Datos sintéticos vs. reales").
+synthetic_data:
+  n_systems: 20                          # cantidad de sistemas simulados
+  start_date: "2022-01-01"               # fecha de inicio de la serie
+  n_days: 1095                           # ~3 años de historia diaria por sistema
+  cpu_base_range: [20.0, 50.0]           # nivel base de cpu_avg (%) por sistema, uniforme
+  mem_base_range: [30.0, 60.0]           # nivel base de mem_avg (%) por sistema, uniforme
+  trend_slope_range: [-0.01, 0.03]       # pendiente diaria (puntos %/día); asimétrico
+                                          # a propósito: más sistemas crecen que decrecen,
+                                          # que es el escenario típico de capacity planning
+  weekly_amplitude: 6.0                  # amplitud (puntos %) de la oscilación de período 7 días
+  monthly_amplitude: 4.0                 # amplitud (puntos %) de la oscilación de período ~30 días
+  noise_std: 3.0                         # desviación estándar del ruido gaussiano (puntos %)
+  saturation_avg_events_per_system: 8    # eventos de saturación esperados por sistema en todo el período
+  saturation_duration_range: [2, 5]      # duración de cada evento (días)
+  saturation_magnitude_range: [25.0, 45.0]  # cuánto sube (puntos %) sobre el nivel esperado durante el evento
+  value_min: 0.0                         # cpu_avg y mem_avg son porcentajes acotados
+  value_max: 100.0
+
+# --- Feature engineering ---
+features:
+  lag_periods: [1, 3, 7, 14, 28]           # rezagos en días
+  rolling_windows: [7, 14, 30]             # ventanas para medias móviles (días)
+  calendar_features:                        # features de calendario a extraer
+    - "day_of_week"
+    - "month"
+    - "quarter"
+    - "is_weekend"
+    - "day_of_month"
+  trend_order: 1                            # orden del polinomio de tendencia (1=lineal)
+
+# --- Modelado ---
+model:
+  random_seed: 42
+  test_horizon_days: 30                     # últimos N días reservados para test final
+  cv_n_splits: 5                            # splits para TimeSeriesSplit
+  quantiles: [0.10, 0.50, 0.90]             # percentiles para regresión cuantílica (Fase 6.1);
+                                            # p10-p90 forma un intervalo con cobertura nominal 80%
+
+  # Hiperparámetros por modelo (valores por defecto razonables)
+  ridge:
+    alpha: 1.0
+
+  svr:
+    kernel: "rbf"
+    C: 1.0
+    epsilon: 0.1
+
+  random_forest:
+    n_estimators: 200
+    max_depth: 15
+    min_samples_leaf: 5
+
+  lightgbm:
+    n_estimators: 300
+    learning_rate: 0.05
+    max_depth: 8
+    num_leaves: 31
+    subsample: 0.8
+    colsample_bytree: 0.8
+
+# --- Evaluación ---
+evaluation:
+  primary_metric: "mae"                     # métrica principal para comparar modelos
+  metrics:                                  # todas las métricas a reportar
+    - "mae"
+    - "rmse"
+    - "mape"
+
+# --- Inferencia ---
+inference:
+  forecast_horizon_days: 30                 # días a futuro para predicción batch
+  growth_rates: [0.05, 0.10, 0.20]         # tasas de crecimiento MENSUAL para simulación what-if
+  whatif_horizon_months: 12                # meses a proyectar en la simulación what-if
+  saturation_threshold: 90.0               # % de uso considerado saturación (para meses-hasta-saturación)
+
+# --- Reproducibilidad ---
+reproducibility:
+  random_seed: 42                           # semilla global (redundante con model.random_seed por claridad)
+  numpy_seed: 42
+  log_level: "INFO"

@@ -1,0 +1,27 @@
+# Entorno
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Datos (pesados, no van al repo)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# Artefactos de modelo
+*.pkl
+*.joblib
+
+# OS
+.DS_Store
+Thumbs.db
