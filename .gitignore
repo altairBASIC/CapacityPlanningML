@@ -5,6 +5,10 @@ venv/
 __pycache__/
 *.pyc
 
+# Documentos que no van al repositorio
+informe/
+CLAUDE.md
+
 # Datos (pesados, no van al repo)
 data/raw/*
 data/processed/*

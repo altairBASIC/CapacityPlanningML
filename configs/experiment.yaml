@@ -94,6 +94,14 @@ inference:
   whatif_horizon_months: 12                # meses a proyectar en la simulación what-if
   saturation_threshold: 90.0               # % de uso considerado saturación (para meses-hasta-saturación)
 
+# --- Backtesting de negocio (Fase 7.1) ---
+backtest:
+  lead_time_periods: 14        # dias de aviso que exige la decision (lead time de compra)
+  step_periods: 14             # cada cuantos dias se toma una decision (ventanas sin traslape)
+  min_train_periods: 365       # historia minima antes de la primera decision (1 año)
+  cost_incident: 5.0           # costo RELATIVO de una saturacion no anticipada
+  cost_planned_action: 1.0     # costo RELATIVO de una accion planificada (alerta atendida)
+
 # --- Reproducibilidad ---
 reproducibility:
   random_seed: 42                           # semilla global (redundante con model.random_seed por claridad)

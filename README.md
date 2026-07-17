@@ -8,27 +8,31 @@ Proyecto de Machine Learning supervisado para predecir el uso futuro de recursos
 ```
 proyecto-ml/
 ├── configs/
-│   └── experiment.yaml      # configuración central del experimento
+│   ├── experiment.yaml           # configuración: datos sintéticos (diarios)
+│   └── experiment_alibaba.yaml   # configuración: datos reales Alibaba (horarios)
 ├── data/
 │   ├── raw/                 # datos crudos (no versionados)
 │   └── processed/           # datos procesados / caché Parquet
-├── informe/                 # informe final del proyecto
-├── informe/
+├── arquitectura/
 │   └── arquitectura.md      # sistema completo y capa de decisión (Fase 6.4)
 ├── models/                  # model registry: versiones + model cards (no versionado)
 ├── notebooks/
 │   ├── 01_eda.ipynb         # exploración de datos
 │   ├── 02_modelado.ipynb    # comparativa de modelos
 │   ├── 03_interpretabilidad.ipynb  # SHAP y feature importance
-│   └── 04_incertidumbre.ipynb      # cuantiles, cobertura y decision p90
+│   ├── 04_incertidumbre.ipynb      # cuantiles, cobertura y decision p90
+│   ├── 05_datos_reales.ipynb       # validación con datos reales (Alibaba)
+│   └── 06_backtest_negocio.ipynb   # backtesting rolling-origin en unidades de negocio
 ├── src/
 │   ├── config.py            # carga de configuración (YAML + .env)
 │   ├── synthetic_data.py    # generador de datos sintéticos (reemplazable, ver más abajo)
+│   ├── prepare_alibaba.py   # descarga y preprocesa datos reales de Alibaba
 │   ├── data.py              # carga y caché de datos
 │   ├── features.py          # ingeniería de features
 │   ├── models.py            # interfaz uniforme de modelos (media + cuantiles)
 │   ├── evaluation.py        # métricas y validación temporal
 │   ├── inference.py         # predicción batch y simulación what-if
+│   ├── backtest.py          # backtesting de negocio (rolling-origin)
 │   ├── registry.py          # model registry: versionado + model cards
 │   ├── train.py             # entrena y registra los modelos finales
 │   └── api.py               # API de serving (FastAPI)
@@ -102,6 +106,9 @@ Esto permite:
 | 6.3 | Model registry | Completada |
 | 6.4 | Capa de decisión (diseño) | Documentada |
 | 5 | Tests y cierre | Completada |
+| 7 | Validación con datos reales (Alibaba) | Completada |
+| 7.1 | Backtesting de negocio (rolling-origin) | Completada |
+| 7 | Validación con datos reales (Alibaba) | Completada |
 
 ## Resultados principales (datos sintéticos)
 
@@ -117,6 +124,13 @@ Esto permite:
   72.5% contra 80% nominal, reportada y discutida en
   `notebooks/04_incertidumbre.ipynb`. Para decisiones de compra, el numero
   relevante es el p90 (peor caso razonable), no la media.
+- Backtesting de negocio (`notebooks/06_backtest_negocio.ipynb`): validación
+  rolling-origin en unidades de decisión, no de ML. Hallazgo central: el
+  mismo modelo con MAE excelente anticipa solo el 10% de las saturaciones del
+  sintético (eventos aleatorios: no anticipables por diseño) y el 100% de las
+  del trace real de Alibaba con 18h de aviso mediano - pero ahí la memoria
+  vive tan pegada al umbral que la política degenera en "actuar siempre"
+  (76% falsas alarmas). El backtest cuantifica lo que el MAE oculta.
 
 ## Capa de inferencia
 
@@ -184,10 +198,13 @@ curl -s localhost:8000/health
 Nota: si el DNS del host esta roto o restringido (comun en WSL o redes
 corporativas), agregar `--dns 8.8.8.8` tanto al `build` como al `run`.
 
-## Datos sintéticos vs. reales
+## Datos: estrategia dual (sintéticos + reales)
 
-Todavía no existe el dataset real de producción. Mientras tanto, `src/synthetic_data.py`
-genera un CSV con el mismo esquema que se espera del dataset real:
+El proyecto usa **dos datasets** para validar el pipeline:
+
+### Dataset sintético (3 años, diario)
+
+`src/synthetic_data.py` genera un CSV con el esquema del proyecto:
 
 | Columna | Descripción |
 |---------|-------------|
@@ -205,10 +222,31 @@ documentado en el docstring de `src/synthetic_data.py`, y se verifica
 numéricamente en `tests/test_synthetic_data.py` y visualmente en
 `notebooks/01_eda.ipynb`.
 
-**Para reemplazar por datos reales**: basta con colocar el CSV real (mismo
-esquema de columnas) en `data/raw/capacity_data.csv` - ningún otro archivo de
-`src/` necesita cambiar, porque `src/data.py` no sabe ni le importa si el CSV
-vino del generador o de producción.
+### Dataset real: Alibaba Cluster Trace 2018 (8 días, horario)
+
+Telemetría real de producción de un cluster de Alibaba (~4000 máquinas, 8 días,
+muestreo cada ~10 segundos). El script `src/prepare_alibaba.py` descarga,
+resamplea a promedios por hora y selecciona 25 máquinas representativas.
+
+```bash
+python -m src.prepare_alibaba
+```
+
+La config correspondiente (`configs/experiment_alibaba.yaml`) adapta lags y
+ventanas a horas en vez de días. El mismo pipeline corre sin cambios de código.
+La comparativa completa está en `notebooks/05_datos_reales.ipynb`.
+
+**Fuente y citación:**
+> Lu, C., Ye, K., Xu, G., Xu, C., & Bai, T. (2019). *"Who Limits the Resource
+> Efficiency of My Datacenter: An Analysis of Alibaba Datacenter Traces."*
+> IEEE/ACM International Symposium on Quality of Service (IWQoS).
+> https://github.com/alibaba/clusterdata/tree/master/cluster-trace-v2018
+
+### Arquitectura config-driven
+
+Basta con cambiar `raw_filename` y los parámetros de features en el YAML para
+apuntar a cualquier dataset con el esquema `(date, system_id, cpu_avg, mem_avg)`.
+Ningún archivo de `src/` necesita cambiar.
 
 ## Puesta en producción
 
@@ -218,18 +256,19 @@ contenedorizada que sirve predicciones con la versión del modelo trazable
 desde `/health`. El diseño del sistema completo - incluida la capa de
 decisión que traduce el forecast en ordenes de compra/reasignación y el
 backtesting en unidades de negocio - está en
-[informe/arquitectura.md](informe/arquitectura.md).
+[arquitectura/arquitectura.md](arquitectura/arquitectura.md).
 
 Los siguientes pasos reales, en orden de valor:
 
-1. **Datos reales**: reemplazar el CSV sintético y re-validar la comparativa
-   de modelos (las conclusiones actuales pueden cambiar con telemetría real).
+1. **Datos reales**: hecho - validado con Alibaba Cluster Trace 2018
+   (`notebooks/05_datos_reales.ipynb`) y backtesteado en unidades de negocio
+   (`notebooks/06_backtest_negocio.ipynb`).
 2. **Capa de decisión**: implementar el diseño de arquitectura.md cuando
    existan los inputs de costos (USD por nodo, penalizaciones SLA, lead
    times). Es donde el sistema empieza a pagar por si mismo.
-3. **Backtesting de negocio**: la validación en ventana movil descrita en
-   arquitectura.md, para responder "¿cuantas saturaciones habría anticipado y
-   con cuanto aviso?".
+3. **Backtesting de negocio**: hecho - implementado en `src/backtest.py` y
+   ejecutado sobre ambos datasets en `notebooks/06_backtest_negocio.ipynb`
+   (protocolo y hallazgos en arquitectura/arquitectura.md, seccion 5).
 4. **Calibración de intervalos**: conformal prediction sobre un bloque
    temporal de calibración para cerrar la brecha de cobertura (72.5% vs 80%).
 5. **Operación**: reentrenamiento programado (el registry ya versiona),
@@ -239,5 +278,6 @@ Los siguientes pasos reales, en orden de valor:
 
 ---
 
-> **Nota**: Los datos reales no se incluyen en el repositorio. El CSV
-> versionado (si lo hay) es siempre sintético; ver sección anterior.
+> **Nota**: Los datos crudos (sintéticos y reales) no se incluyen en el
+> repositorio. Para generarlos: `python -m src.synthetic_data` (sintéticos)
+> y `python -m src.prepare_alibaba` (reales, descarga automática ~1.7 GB).

@@ -154,6 +154,23 @@ class InferenceConfig:
 
 
 @dataclass(frozen=True)
+class BacktestConfig:
+    """
+    Configuración del backtesting de negocio (ver src/backtest.py).
+
+    Los periodos son la unidad temporal del dataset (días en el sintético,
+    horas en Alibaba). Los costos son RELATIVOS: solo importa el cociente
+    cost_incident / cost_planned_action (ver docstring de src/backtest.py).
+    """
+
+    lead_time_periods: int
+    step_periods: int
+    min_train_periods: int
+    cost_incident: float
+    cost_planned_action: float
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     """
     Configuración completa del experimento.
@@ -170,6 +187,7 @@ class ExperimentConfig:
     model: ModelConfig
     evaluation: EvalConfig
     inference: InferenceConfig
+    backtest: BacktestConfig
     random_seed: int
     log_level: str
 
@@ -288,6 +306,15 @@ class ExperimentConfig:
             saturation_threshold=inf_raw.get("saturation_threshold", 90.0),
         )
 
+        bt_raw = raw.get("backtest", {})
+        bt_cfg = BacktestConfig(
+            lead_time_periods=bt_raw.get("lead_time_periods", 14),
+            step_periods=bt_raw.get("step_periods", 14),
+            min_train_periods=bt_raw.get("min_train_periods", 365),
+            cost_incident=bt_raw.get("cost_incident", 5.0),
+            cost_planned_action=bt_raw.get("cost_planned_action", 1.0),
+        )
+
         config = cls(
             paths=paths,
             data=data_cfg,
@@ -296,6 +323,7 @@ class ExperimentConfig:
             model=model_cfg,
             evaluation=eval_cfg,
             inference=inf_cfg,
+            backtest=bt_cfg,
             random_seed=random_seed,
             log_level=log_level,
         )

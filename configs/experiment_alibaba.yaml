@@ -1,0 +1,114 @@
+# ============================================================
+# Configuración para datos reales: Alibaba Cluster Trace 2018
+# ============================================================
+# Variante de experiment.yaml adaptada a datos horarios de 8 días.
+#
+# Los lags y ventanas están en HORAS (no días). Los conceptos son los
+# mismos: lag "de ayer" = lag 24h, rolling "semanal" = 168h. La unidad
+# cambia porque con solo 8 días, datos diarios dan ~8 puntos por máquina
+# (insuficiente para ML); datos horarios dan ~192.
+#
+# Preparar los datos antes de usar esta config:
+#   python -m src.prepare_alibaba
+
+# --- Datos ---
+data:
+  raw_filename: "capacity_data_alibaba.csv"  # generado por src/prepare_alibaba.py
+  date_column: "date"
+  target_columns:
+    - "cpu_avg"
+    - "mem_avg"
+  group_column: "system_id"
+  cache_format: "parquet"
+
+# --- Datos sintéticos ---
+# No aplica: los datos vienen del trace real de Alibaba. Se mantiene la
+# sección con valores por defecto para que ExperimentConfig.load no falle
+# (la dataclass espera todos los campos aunque no se usen).
+synthetic_data:
+  n_systems: 25
+  start_date: "2018-01-01"
+  n_days: 8
+  cpu_base_range: [20.0, 50.0]
+  mem_base_range: [30.0, 60.0]
+  trend_slope_range: [-0.01, 0.03]
+  weekly_amplitude: 6.0
+  monthly_amplitude: 4.0
+  noise_std: 3.0
+  saturation_avg_events_per_system: 0
+  saturation_duration_range: [2, 5]
+  saturation_magnitude_range: [25.0, 45.0]
+  value_min: 0.0
+  value_max: 100.0
+
+# --- Feature engineering (en HORAS) ---
+features:
+  lag_periods: [1, 6, 12, 24, 72]         # 1h, 6h, 12h, 1 día, 3 días
+  rolling_windows: [6, 12, 24]            # 6h, 12h, 1 día
+  calendar_features:
+    - "hour_of_day"                        # patrón intradiario (carga nocturna vs diurna)
+    - "day_of_week"                        # patrón semanal
+    - "is_weekend"                         # fin de semana vs laboral
+    # month/quarter no varían en 8 días: no aportan información
+  trend_order: 1
+
+# --- Modelado ---
+model:
+  random_seed: 42
+  test_horizon_days: 24                    # últimas 24 HORAS como test (= último día)
+  cv_n_splits: 4                           # 4 folds temporales (con 8 días hay suficiente)
+  quantiles: [0.10, 0.50, 0.90]
+
+  ridge:
+    alpha: 1.0
+
+  svr:
+    kernel: "rbf"
+    C: 1.0
+    epsilon: 0.1
+
+  random_forest:
+    n_estimators: 200
+    max_depth: 15
+    min_samples_leaf: 5
+
+  lightgbm:
+    n_estimators: 300
+    learning_rate: 0.05
+    max_depth: 8
+    num_leaves: 31
+    subsample: 0.8
+    colsample_bytree: 0.8
+
+# --- Evaluación ---
+evaluation:
+  primary_metric: "mae"
+  metrics:
+    - "mae"
+    - "rmse"
+    - "mape"
+
+# --- Inferencia ---
+inference:
+  forecast_horizon_days: 24               # horizonte en horas
+  growth_rates: [0.05, 0.10, 0.20]
+  whatif_horizon_months: 12
+  saturation_threshold: 90.0
+
+# --- Backtesting de negocio (Fase 7.1) ---
+# Periodos en HORAS. Con 8 dias de trace, el backtest es demostrativo:
+# pocas decisiones, pero el mismo codigo que en el dataset sintetico.
+backtest:
+  lead_time_periods: 24        # 24 horas de aviso
+  step_periods: 12             # decision cada 12 horas
+  min_train_periods: 48        # 2 dias de historia (tras el warmup de 72h de lags
+                               # quedan ~116 horas utiles; mas historia minima no
+                               # dejaria origenes de decision)
+  cost_incident: 5.0
+  cost_planned_action: 1.0
+
+# --- Reproducibilidad ---
+reproducibility:
+  random_seed: 42
+  numpy_seed: 42
+  log_level: "INFO"

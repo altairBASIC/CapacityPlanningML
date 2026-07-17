@@ -22,7 +22,7 @@ Diseño:
 - El payload trae las features ya construidas (mismas columnas que
   `get_feature_columns`). La construcción de features requiere historia (lags
   de hasta 28 días); mantener ese estado dentro del servicio lo convertiría
-  en una base de datos. En el sistema completo (informe/arquitectura.md) ese
+  en una base de datos. En el sistema completo (arquitectura/arquitectura.md) ese
   rol lo cumple un feature store; aquí el contrato es explícito: features
   entran, predicciones salen.
 

@@ -34,12 +34,16 @@ from src.config import ExperimentConfig
 #   tener que reconstruirlo a partir del entero day_of_week.
 # - day_of_month (1..31): procesos batch mensuales (facturación, respaldos,
 #   reportes) suelen anclarse a días fijos del mes (el 1, el 15, fin de mes).
+# - hour_of_day (0..23): para datos con granularidad sub-diaria, captura el
+#   ciclo intradiario (carga nocturna de batch vs. actividad diurna de
+#   usuarios). Solo útil cuando el dataset tiene timestamps con hora.
 _CALENDAR_FEATURE_BUILDERS = {
     "day_of_week": lambda dates: dates.dt.dayofweek,
     "month": lambda dates: dates.dt.month,
     "quarter": lambda dates: dates.dt.quarter,
     "is_weekend": lambda dates: (dates.dt.dayofweek >= 5).astype(int),
     "day_of_month": lambda dates: dates.dt.day,
+    "hour_of_day": lambda dates: dates.dt.hour,
 }
 
 

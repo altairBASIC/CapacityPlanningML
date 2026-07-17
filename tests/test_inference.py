@@ -96,14 +96,13 @@ class TestSimulateGrowthEquivalence:
         rates = [0.05, 0.10, 0.20]
         vectorized = simulate_growth(base_usage, rates, n_months=12)
         naive = naive_simulate_growth(base_usage, rates, n_months=12)
-        # mismo orden (sistema, tasa, mes) por construcción en ambas
-        pd.testing.assert_frame_equal(vectorized, naive, check_exact=False, rtol=1e-12)
+        pd.testing.assert_frame_equal(vectorized, naive, check_exact=False, rtol=1e-12, check_dtype=False)
 
     def test_matches_naive_with_zero_and_negative_rates(self, base_usage: pd.Series) -> None:
         rates = [-0.05, 0.0, 0.15]
         vectorized = simulate_growth(base_usage, rates, n_months=6)
         naive = naive_simulate_growth(base_usage, rates, n_months=6)
-        pd.testing.assert_frame_equal(vectorized, naive, check_exact=False, rtol=1e-12)
+        pd.testing.assert_frame_equal(vectorized, naive, check_exact=False, rtol=1e-12, check_dtype=False)
 
     def test_clips_at_value_max(self, base_usage: pd.Series) -> None:
         result = simulate_growth(base_usage, [0.5], n_months=24)

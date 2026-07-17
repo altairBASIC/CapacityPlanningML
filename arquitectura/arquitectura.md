@@ -19,13 +19,15 @@ flowchart LR
         E --> F[API de serving<br/>FastAPI + Podman]
         C --> G[Proyeccion what-if<br/>crecimiento compuesto]
         D --> G
+        K[Backtesting de negocio<br/>src/backtest.py]
+        D --> K
     end
     subgraph futuro [Diseño futuro]
         G --> H[Capa de decision<br/>optimizacion de costos]
         F --> H
         H --> I[Accion: comprar,<br/>reasignar, apagar]
         J[Costos por tipo de nodo<br/>+ penalizaciones SLA] --> H
-        K[Backtesting de negocio] -.valida.-> H
+        K -.valida.-> H
     end
 ```
 
@@ -41,9 +43,9 @@ Estado por componente:
 | Proyeccion what-if | Implementado | src/inference.py |
 | Model registry | Implementado | src/registry.py |
 | API de serving contenedorizada | Implementado | src/api.py, Containerfile |
+| Backtesting de negocio | Implementado | src/backtest.py, notebook 06 |
 | Feature store online | Diseño futuro | seccion 4 |
 | Capa de decision | Diseño futuro | seccion 3 |
-| Backtesting de negocio | Diseño futuro | seccion 5 |
 
 ## 2. El trade-off de aprovisionamiento
 
@@ -116,25 +118,31 @@ lags configurados) y la API construiria las features server-side con el MISMO
 codigo de `src/features.py` - la unica forma de garantizar que entrenamiento
 y serving no diverjan (training-serving skew).
 
-## 5. Backtesting como validacion de negocio
+## 5. Backtesting como validacion de negocio (implementado)
 
 El MAE valida el modelo; no valida el sistema. La pregunta de negocio es:
-"si este sistema hubiera estado en produccion el año pasado, ¿que habria
-pasado?". El protocolo:
+"si este sistema hubiera estado en produccion, ¿que habria pasado?". El
+protocolo, implementado en `src/backtest.py` y ejecutado en
+`notebooks/06_backtest_negocio.ipynb`:
 
-1. Recorrer la historia con ventana movil: entrenar solo con datos hasta el
-   mes M, congelar, y decidir (con la capa de decision) que se compraria.
-2. Avanzar al mes M+1 y repetir hasta agotar la historia.
-3. Medir en unidades de negocio, no de ML:
-   - De las saturaciones reales, ¿que porcentaje se anticipo con al menos N
-     semanas de aviso (el lead time de compra)?
-   - ¿Cuantas falsas alarmas (compras que la demanda real no justifico)?
-   - Costo total de la politica (capacidad + incidentes) contra las politicas
-     ingenuas: "comprar cuando satura" y "sobre-aprovisionar 2x siempre".
+1. Rolling origin: en cada origen de decision t se entrena SOLO con historia
+   que termina lead_time periodos antes de t (el target del backtest, maximo
+   de uso en la ventana futura, mira hacia adelante: entrenar mas cerca del
+   origen filtraria futuro - propiedad verificada en tests/test_backtest.py).
+2. En cada origen, el modelo cuantilico pesimista (p90) predice el maximo de
+   uso dentro del lead time y alerta si cruza el umbral de saturacion.
+3. Se mide en unidades de negocio, no de ML:
+   - De las saturaciones reales, ¿que porcentaje se anticipo con al menos el
+     lead time de aviso? ¿Con cuanto aviso mediano?
+   - ¿Cuantas falsas alarmas (alertas que la realidad no justifico)?
+   - Costo total de la politica del modelo (alertas como acciones
+     planificadas + incidentes no anticipados) contra dos politicas ingenuas:
+     "reaccionar cuando satura" y "actuar en cada decision".
 
-El resultado que justifica el sistema no es "MAE de 3.6 puntos" sino
-"habria anticipado el 85% de las saturaciones con 8 semanas de aviso, con un
-15% de falsas alarmas, ahorrando X% contra la politica actual". La
-infraestructura para este backtest ya existe en parte: el split temporal de
-`src/evaluation.py` es la version de un solo corte; el backtest es ese mismo
-corte repetido en ventana movil.
+Los costos son relativos (config `backtest`: incidente = 5x accion
+planificada, coherente con operar al p90 por el criterio newsvendor de la
+seccion 2). Los resultados numericos sobre el dataset sintetico y sobre el
+trace real de Alibaba estan en el notebook 06, incluidas dos limitaciones
+honestas: los eventos puramente aleatorios no son anticipables por ningun
+modelo, y los arboles no extrapolan por encima del maximo historico (una
+rampa que cruza el umbral por primera vez se detecta tarde).
