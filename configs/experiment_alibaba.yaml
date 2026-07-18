@@ -93,7 +93,11 @@ inference:
   forecast_horizon_days: 24               # horizonte en horas
   growth_rates: [0.05, 0.10, 0.20]
   whatif_horizon_months: 12
-  saturation_threshold: 90.0
+  saturation_threshold: 95.0     # el informe (sección 5.5) y el notebook 06 miden la saturación
+                                 # de Alibaba a 95% (antes el notebook lo pasaba a mano y aquí
+                                 # decía 90: con 90, la memoria crónica ~91% estaría saturada
+                                 # SIEMPRE y el backtest degenera). Ahora el YAML es la única
+                                 # fuente de verdad; también es el t_high de la histéresis.
 
 # --- Backtesting de negocio (Fase 7.1) ---
 # Periodos en HORAS. Con 8 dias de trace, el backtest es demostrativo:
@@ -106,6 +110,18 @@ backtest:
                                # dejaria origenes de decision)
   cost_incident: 5.0
   cost_planned_action: 1.0
+
+# --- Política de alertas (Fase 8) ---
+# Ver experiment.yaml para la explicación completa. El umbral de activación
+# (t_high) espeja inference.saturation_threshold (95 aquí) por construcción.
+alerting:
+  t_low: 85.0                    # gap de 10 puntos respecto al t_high derivado (95)
+  structural_threshold: 90.0     # la memoria crónica de Alibaba (mediana 91,2%, informe 5.5)
+                                 # cae sobre este umbral a propósito: es el caso de uso
+  structural_window_periods: 24  # períodos = HORAS: un día completo sobre el umbral ya es
+                                 # estructural en un trace de 8 días (30 días no existe aquí).
+                                 # 24h <= min_train (48h): todos los orígenes del backtest
+                                 # tienen ventana completa.
 
 # --- Reproducibilidad ---
 reproducibility:
