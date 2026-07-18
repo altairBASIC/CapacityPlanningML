@@ -116,12 +116,22 @@ backtest:
 # (t_high) espeja inference.saturation_threshold (95 aquí) por construcción.
 alerting:
   t_low: 85.0                    # gap de 10 puntos respecto al t_high derivado (95)
-  structural_threshold: 90.0     # la memoria crónica de Alibaba (mediana 91,2%, informe 5.5)
-                                 # cae sobre este umbral a propósito: es el caso de uso
+  structural_threshold: 92.0     # frontera entre nodos crónicos y nodos altos pero manejables.
+                                 # NO es un valor a mano: la mediana de las medias móviles del
+                                 # clúster ronda 91-93 (ver barrido de sensibilidad, Fase 8.3);
+                                 # 92 es donde el reparto alerta/remediación se equilibra. Con 90,
+                                 # 24/25 máquinas serían estructurales (clúster extremadamente
+                                 # crónico) y el pipeline predictivo quedaría casi vacío.
   structural_window_periods: 24  # períodos = HORAS: un día completo sobre el umbral ya es
                                  # estructural en un trace de 8 días (30 días no existe aquí).
                                  # 24h <= min_train (48h): todos los orígenes del backtest
                                  # tienen ventana completa.
+  structural_threshold_sweep:    # análisis de sensibilidad (Fase 8.3): con 90 casi todo el
+    - 90.0                       # clúster es estructural (mediana rollmean ~91); el barrido
+    - 91.0                       # muestra a partir de qué umbral el pipeline predictivo
+    - 92.0                       # recupera protagonismo. Solo análisis; el valor operativo
+    - 93.0                       # es structural_threshold.
+    - 94.0
 
 # --- Reproducibilidad ---
 reproducibility:

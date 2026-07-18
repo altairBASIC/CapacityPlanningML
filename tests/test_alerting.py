@@ -21,11 +21,15 @@ from src.alerting import (
     STATE_ALARM,
     STATE_NORMAL,
     STATE_STRUCTURAL,
+    add_structural_means,
     apply_alert_policy,
     apply_hysteresis,
     classify_states,
+    compare_policies,
+    events_covered_by,
     hysteresis_states,
     rolling_structural_mean,
+    structural_threshold_sensitivity,
     suggest_structural_threshold,
 )
 from src.config import AlertingConfig, ExperimentConfig
@@ -239,6 +243,167 @@ class TestApplyAlertPolicy:
     def test_original_alert_column_untouched(self, decisions: pd.DataFrame) -> None:
         result = apply_alert_policy(decisions, T_HIGH, T_LOW, S_THRESHOLD)
         pd.testing.assert_series_equal(result["alert"], decisions["alert"])
+
+
+class TestComparePolicies:
+    """
+    Escenario a mano (lead=2, ventana estructural=2, t_high=95, t_low=85,
+    umbral estructural=90), 6 días, decisiones en los orígenes 1..3:
+
+    - sys_a: crónico en 96%. Umbral único alerta SIEMPRE; la histéresis emite
+      una vez; la segmentación lo saca del pipeline (media móvil 96 >= 90).
+      Su evento (pos 2) queda cubierto por remediación estructural.
+    - sys_b: normal en 50% con un pico real en pos 3. Predicción 96 en todos
+      los orígenes: el de pos 3 es una falsa alarma (la ventana real ya no
+      cruza). La histéresis la silencia (emisión única en pos 1, aún en
+      alarma en pos 3); su evento se detecta por señal activa.
+    """
+
+    @pytest.fixture()
+    def config(self):
+        import dataclasses
+
+        base = ExperimentConfig.load()
+        return dataclasses.replace(
+            base,
+            alerting=AlertingConfig(
+                t_high=95.0,
+                t_low=85.0,
+                structural_threshold=90.0,
+                structural_window_periods=2,
+                structural_threshold_sweep=[90.0, 93.0, 97.0],
+            ),
+            backtest=dataclasses.replace(base.backtest, lead_time_periods=2),
+        )
+
+    @pytest.fixture()
+    def scenario(self, config):
+        dates = pd.date_range("2022-01-01", periods=6, freq="D")
+        raw_df = pd.concat(
+            [
+                pd.DataFrame({"date": dates, "system_id": "sys_a", "cpu_avg": [96.0] * 6}),
+                pd.DataFrame(
+                    {"date": dates, "system_id": "sys_b", "cpu_avg": [50.0, 50.0, 50.0, 96.0, 50.0, 50.0]}
+                ),
+            ],
+            ignore_index=True,
+        )
+        rows = []
+        for system, exceeded_by_origin in [("sys_a", [True, True, True]), ("sys_b", [True, True, False])]:
+            for origin, exceeded in zip([1, 2, 3], exceeded_by_origin):
+                rows.append(
+                    {
+                        "origin_date": dates[origin],
+                        "origin_pos": origin,
+                        "system_id": system,
+                        "predicted_max": 96.0,
+                        "alert": True,
+                        "exceeded": exceeded,
+                    }
+                )
+        decisions = pd.DataFrame(rows)
+        events = pd.DataFrame(
+            [
+                {"system_id": "sys_a", "event_pos": 2},
+                {"system_id": "sys_b", "event_pos": 3},
+            ]
+        )
+        return raw_df, decisions, events
+
+    def test_add_structural_means_hand_computed(self, scenario) -> None:
+        raw_df, decisions, _ = scenario
+        result = add_structural_means(decisions, raw_df, window=2, target="cpu_avg")
+        by_key = result.set_index(["system_id", "origin_pos"])["structural_mean"]
+        assert by_key[("sys_a", 1)] == pytest.approx(96.0)
+        assert by_key[("sys_b", 1)] == pytest.approx(50.0)  # media(50, 50)
+        assert by_key[("sys_b", 3)] == pytest.approx(73.0)  # media(50, 96)
+
+    def test_events_covered_by_window_semantics(self, scenario) -> None:
+        """La ventana de anticipación es [event_pos - lead, event_pos): una
+        decisión EN el evento no lo anticipa; una lead períodos antes, sí."""
+        _, decisions, events = scenario
+        only_origin_3 = decisions["origin_pos"] == 3
+        covered = events_covered_by(events, decisions, only_origin_3, lead_time=2)
+        assert list(covered) == [False, False]  # pos 3 no está en [0,2) ni [1,3)
+        only_origin_1 = decisions["origin_pos"] == 1
+        covered = events_covered_by(events, decisions, only_origin_1, lead_time=2)
+        assert list(covered) == [True, True]
+
+    def test_three_policies_hand_computed(self, scenario, config) -> None:
+        raw_df, decisions, events = scenario
+        table = compare_policies(decisions, events, raw_df, config, target="cpu_avg")
+
+        baseline = table["umbral unico"]
+        assert baseline["n_alertas_emitidas"] == 6
+        assert baseline["n_falsas_alarmas"] == 1  # sys_b origen 3
+        assert baseline["eventos_cubiertos_alerta"] == 2
+        assert baseline["eventos_cubiertos_estructural"] == 0
+        assert baseline["eventos_sin_cobertura"] == 0
+
+        hyst = table["+ histeresis"]
+        assert hyst["n_alertas_emitidas"] == 2  # una por sistema
+        assert hyst["n_falsas_alarmas"] == 0  # la emisión de sys_b fue en origen 1 (real)
+        assert hyst["eventos_cubiertos_alerta"] == 2  # señal activa cubre ambos
+        assert hyst["eventos_sin_cobertura"] == 0
+
+        full = table["+ segmentacion"]
+        assert full["n_alertas_emitidas"] == 1  # solo sys_b; sys_a es estructural
+        assert full["n_falsas_alarmas"] == 0
+        assert full["eventos_cubiertos_alerta"] == 1  # sys_b por alarma activa
+        assert full["eventos_cubiertos_estructural"] == 1  # sys_a
+        assert full["eventos_sin_cobertura"] == 0
+        assert full["n_sistemas_estructurales"] == 1
+
+    def test_coverage_categories_are_exclusive_and_complete(self, scenario, config) -> None:
+        """Las tres filas de cobertura suman n_eventos en toda política:
+        categorías excluyentes, sin doble conteo ni eventos perdidos."""
+        raw_df, decisions, events = scenario
+        table = compare_policies(decisions, events, raw_df, config, target="cpu_avg")
+        for policy in table.columns:
+            col = table[policy]
+            total = (
+                col["eventos_cubiertos_alerta"]
+                + col["eventos_cubiertos_estructural"]
+                + col["eventos_sin_cobertura"]
+            )
+            assert total == col["n_eventos"]
+
+    def test_sensitivity_sweep_hand_computed(self, scenario, config) -> None:
+        """Con umbral 90, sys_a (media 96) es estructural; con 97 deja de
+        serlo y la política degenera en histéresis pura: el barrido muestra
+        el reparto pipeline predictivo vs cola estructural."""
+        raw_df, decisions, events = scenario
+        table = structural_threshold_sensitivity(
+            decisions, events, raw_df, config, target="cpu_avg", thresholds=[90.0, 97.0]
+        )
+        low = table.loc[90.0]
+        assert low["n_sistemas_estructurales"] == 1
+        assert low["eventos_cubiertos_alerta"] == 1
+        assert low["eventos_cubiertos_estructural"] == 1
+        assert low["n_alertas_emitidas"] == 1
+
+        high = table.loc[97.0]
+        assert high["n_sistemas_estructurales"] == 0
+        assert high["eventos_cubiertos_alerta"] == 2
+        assert high["eventos_cubiertos_estructural"] == 0
+        assert high["n_alertas_emitidas"] == 2  # igual que histéresis pura
+
+    def test_sensitivity_default_sweep_comes_from_config(self, scenario, config) -> None:
+        raw_df, decisions, events = scenario
+        table = structural_threshold_sensitivity(
+            decisions, events, raw_df, config, target="cpu_avg"
+        )
+        assert list(table.index) == config.alerting.structural_threshold_sweep
+
+    def test_rates_share_denominator(self, scenario, config) -> None:
+        """La tasa de falsas alarmas usa el mismo denominador (ventanas sin
+        cruce real) en las tres políticas, para que sean comparables."""
+        raw_df, decisions, events = scenario
+        table = compare_policies(decisions, events, raw_df, config, target="cpu_avg")
+        n_calm = (~decisions["exceeded"]).sum()  # = 1
+        for policy in table.columns:
+            expected = table[policy]["n_falsas_alarmas"] / n_calm
+            assert table[policy]["tasa_falsas_alarmas"] == pytest.approx(expected)
 
 
 class TestAlertingConfig:

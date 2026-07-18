@@ -248,3 +248,229 @@ def apply_hysteresis(
         group_col=group_col,
         time_col=time_col,
     )
+
+
+# ---------------------------------------------------------------------------
+# Evaluación comparativa de políticas sobre el backtest (Fase 8.3)
+# ---------------------------------------------------------------------------
+
+
+def add_structural_means(
+    decisions: pd.DataFrame,
+    raw_df: pd.DataFrame,
+    window: int,
+    *,
+    target: str,
+    date_col: str = "date",
+    group_col: str = "system_id",
+) -> pd.DataFrame:
+    """
+    Añade a las decisiones la columna `structural_mean`: la media móvil del
+    uso REAL del sistema (últimos `window` períodos) en la fecha de origen de
+    cada decisión. Solo usa información pasada al origen: es la entrada de la
+    segmentación estructural, no una predicción.
+    """
+    raw = raw_df.sort_values([group_col, date_col])
+    means = raw.groupby(group_col)[target].transform(rolling_structural_mean, window)
+    lookup = pd.DataFrame(
+        {
+            group_col: raw[group_col],
+            "origin_date": raw[date_col],
+            "structural_mean": means,
+        }
+    )
+    return decisions.merge(lookup, on=[group_col, "origin_date"], how="left")
+
+
+def events_covered_by(
+    events: pd.DataFrame,
+    decisions: pd.DataFrame,
+    mask: pd.Series,
+    lead_time: int,
+    *,
+    group_col: str = "system_id",
+) -> pd.Series:
+    """
+    Para cada evento real, ¿alguna decisión marcada por `mask` (booleana,
+    alineada con `decisions`) cae en su ventana de anticipación
+    [event_pos - lead_time, event_pos)?
+
+    Es la misma regla de anticipación de run_backtest, generalizada a
+    cualquier criterio: alerta emitida, estado de alarma activo o estado
+    estructural. Devuelve una Series booleana alineada con `events`.
+    """
+    flagged = decisions[mask]
+    covered = []
+    for _, event in events.iterrows():
+        hits = flagged[
+            (flagged[group_col] == event[group_col])
+            & (flagged["origin_pos"] >= event["event_pos"] - lead_time)
+            & (flagged["origin_pos"] < event["event_pos"])
+        ]
+        covered.append(not hits.empty)
+    return pd.Series(covered, index=events.index, dtype=bool)
+
+
+def _policy_counts(
+    decisions: pd.DataFrame,
+    events: pd.DataFrame,
+    emissions: pd.Series,
+    active: pd.Series,
+    structural: pd.Series | None,
+    *,
+    lead: int,
+    group_col: str,
+) -> dict[str, float]:
+    """
+    Conteos crudos de UNA política sobre el backtest.
+
+    - Falsas alarmas: EMISIONES (períodos donde la política interrumpe a un
+      humano con una alerta nueva) cuya ventana real no cruzó el umbral. El
+      denominador de la tasa (ventanas sin cruce real) es el mismo para toda
+      política, para que las tasas sean comparables. En la histéresis, el
+      estado de alarma sostenido NO vuelve a interrumpir: por eso emite menos.
+    - Cobertura de eventos: SIEMPRE desglosada en tres categorías EXCLUYENTES,
+      nunca sumadas en un solo recall (decisión de reporte: el lector debe ver
+      la cobertura total Y cómo se reparte):
+        * eventos_cubiertos_alerta: la señal predictiva estaba ACTIVA en la
+          ventana de anticipación (alerta emitida o estado "en alarma", que
+          es una alerta vigente aún no desactivada).
+        * eventos_cubiertos_estructural: sin señal predictiva activa, pero el
+          sistema ya estaba encolado a remediación estructural en la ventana
+          (si hubo ambas, cuenta como alerta: la categoría estructural es
+          residual).
+        * eventos_sin_cobertura: ninguna de las dos. Los eventos que la
+          política realmente pierde.
+    """
+    n_calm_windows = int((~decisions["exceeded"]).sum())
+    detected = events_covered_by(events, decisions, active, lead, group_col=group_col)
+    if structural is None:
+        covered_structural = pd.Series(False, index=events.index)
+        n_structural_systems = 0
+    else:
+        covered_structural = (
+            events_covered_by(events, decisions, structural, lead, group_col=group_col)
+            & ~detected
+        )
+        n_structural_systems = int(decisions.loc[structural, group_col].nunique())
+    n_false = int((emissions & ~decisions["exceeded"]).sum())
+    return {
+        "n_alertas_emitidas": int(emissions.sum()),
+        "n_falsas_alarmas": n_false,
+        "tasa_falsas_alarmas": n_false / n_calm_windows if n_calm_windows else math.nan,
+        "eventos_cubiertos_alerta": int(detected.sum()),
+        "eventos_cubiertos_estructural": int(covered_structural.sum()),
+        "eventos_sin_cobertura": int((~detected & ~covered_structural).sum()),
+        "n_eventos": len(events),
+        "n_sistemas_estructurales": n_structural_systems,
+    }
+
+
+def compare_policies(
+    decisions: pd.DataFrame,
+    events: pd.DataFrame,
+    raw_df: pd.DataFrame,
+    config,
+    *,
+    target: str,
+) -> pd.DataFrame:
+    """
+    Evalúa las tres políticas de alerta sobre un backtest ya corrido:
+
+    1. "umbral unico": la política original de run_backtest (columna `alert`).
+    2. "+ histeresis": doble umbral con estado (t_high/t_low de config).
+    3. "+ segmentacion": histéresis más segmentación estructural
+       (structural_threshold de config).
+
+    Retorna un DataFrame con una columna por política y los conteos crudos
+    además de las tasas (con pocos eventos, la tasa esconde el detalle). La
+    cobertura de eventos viene desglosada en tres filas excluyentes — por
+    alerta predictiva, por remediación estructural, sin cobertura — nunca
+    sumadas (ver _policy_counts).
+    """
+    alerting = config.alerting
+    lead, group_col = config.backtest.lead_time_periods, config.data.group_column
+
+    with_means = add_structural_means(
+        decisions,
+        raw_df,
+        alerting.structural_window_periods,
+        target=target,
+        date_col=config.data.date_column,
+        group_col=group_col,
+    )
+    hysteresis = apply_hysteresis(decisions, alerting.t_high, alerting.t_low)
+    full = apply_alert_policy(
+        with_means, alerting.t_high, alerting.t_low, alerting.structural_threshold
+    )
+
+    return pd.DataFrame(
+        {
+            "umbral unico": _policy_counts(
+                decisions, events, decisions["alert"], decisions["alert"], None,
+                lead=lead, group_col=group_col,
+            ),
+            "+ histeresis": _policy_counts(
+                decisions, events,
+                hysteresis["alert_hysteresis"],
+                hysteresis["alert_state"] == STATE_ALARM,
+                None,
+                lead=lead, group_col=group_col,
+            ),
+            "+ segmentacion": _policy_counts(
+                decisions, events,
+                full["alert_hysteresis"],
+                full["alert_state"] == STATE_ALARM,
+                full["alert_state"] == STATE_STRUCTURAL,
+                lead=lead, group_col=group_col,
+            ),
+        }
+    )
+
+
+def structural_threshold_sensitivity(
+    decisions: pd.DataFrame,
+    events: pd.DataFrame,
+    raw_df: pd.DataFrame,
+    config,
+    *,
+    target: str,
+    thresholds: Iterable[float] | None = None,
+) -> pd.DataFrame:
+    """
+    Barrido de structural_threshold para la política completa: una fila por
+    umbral, con los mismos conteos crudos de _policy_counts.
+
+    Muestra cómo el umbral gobierna el REPARTO entre pipeline predictivo y
+    cola estructural: umbral bajo -> más sistemas a remediación (menos
+    alertas, cobertura vía cola); umbral alto -> el pipeline predictivo
+    recupera protagonismo (más alertas, con sus falsas alarmas). La función
+    NO elige un umbral: es un valor de negocio y la tabla existe para
+    decidirlo con números a la vista.
+
+    `thresholds` por defecto viene de config.alerting.structural_threshold_sweep.
+    """
+    alerting = config.alerting
+    lead, group_col = config.backtest.lead_time_periods, config.data.group_column
+    sweep = list(thresholds) if thresholds is not None else alerting.structural_threshold_sweep
+
+    with_means = add_structural_means(
+        decisions,
+        raw_df,
+        alerting.structural_window_periods,
+        target=target,
+        date_col=config.data.date_column,
+        group_col=group_col,
+    )
+    rows = []
+    for threshold in sweep:
+        full = apply_alert_policy(with_means, alerting.t_high, alerting.t_low, threshold)
+        counts = _policy_counts(
+            decisions, events,
+            full["alert_hysteresis"],
+            full["alert_state"] == STATE_ALARM,
+            full["alert_state"] == STATE_STRUCTURAL,
+            lead=lead, group_col=group_col,
+        )
+        rows.append({"structural_threshold": threshold, **counts})
+    return pd.DataFrame(rows).set_index("structural_threshold")

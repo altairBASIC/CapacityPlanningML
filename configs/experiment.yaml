@@ -128,6 +128,12 @@ alerting:
   structural_window_periods: 30   # ventana de la media móvil (períodos = DÍAS aquí): 30 días
                                   # sostenidos definen "crónico". Sin ventana completa no se
                                   # clasifica como estructural.
+  structural_threshold_sweep:     # análisis de sensibilidad (Fase 8.3): umbrales a barrer para
+    - 90.0                        # mostrar cómo structural_threshold reparte el clúster entre
+    - 91.0                        # pipeline predictivo y cola estructural. Solo análisis; el
+    - 92.0                        # valor operativo es structural_threshold.
+    - 93.0
+    - 94.0
 
 # --- Reproducibilidad ---
 reproducibility:

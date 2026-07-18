@@ -191,6 +191,7 @@ class AlertingConfig:
     t_low: float
     structural_threshold: float
     structural_window_periods: int
+    structural_threshold_sweep: list[float] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.t_low < self.t_high:
@@ -358,6 +359,9 @@ class ExperimentConfig:
             t_low=alert_raw.get("t_low", 80.0),
             structural_threshold=alert_raw.get("structural_threshold", 90.0),
             structural_window_periods=alert_raw.get("structural_window_periods", 30),
+            structural_threshold_sweep=alert_raw.get(
+                "structural_threshold_sweep", [90.0, 91.0, 92.0, 93.0, 94.0]
+            ),
         )
 
         config = cls(
