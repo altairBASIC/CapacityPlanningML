@@ -117,11 +117,14 @@ backtest:
 alerting:
   t_low: 85.0                    # gap de 10 puntos respecto al t_high derivado (95)
   structural_threshold: 92.0     # frontera entre nodos crónicos y nodos altos pero manejables.
-                                 # NO es un valor a mano: la mediana de las medias móviles del
-                                 # clúster ronda 91-93 (ver barrido de sensibilidad, Fase 8.3);
-                                 # 92 es donde el reparto alerta/remediación se equilibra. Con 90,
-                                 # 24/25 máquinas serían estructurales (clúster extremadamente
-                                 # crónico) y el pipeline predictivo quedaría casi vacío.
+                                 # NO es un valor a mano: en el barrido de sensibilidad (Fase 8.3),
+                                 # 92 es el punto donde el reparto de cobertura alerta/remediación
+                                 # se equilibra exactamente (9/9) y el borde del quiebre
+                                 # estructural (de 92 a 93 los sistemas estructurales caen de 22 a
+                                 # 7). En la distribución de medias móviles queda en la parte alta
+                                 # (p75 ~ 92). Con 90, 24/25 máquinas serían estructurales
+                                 # (clúster extremadamente crónico) y el pipeline predictivo
+                                 # quedaría casi vacío.
   structural_window_periods: 24  # períodos = HORAS: un día completo sobre el umbral ya es
                                  # estructural en un trace de 8 días (30 días no existe aquí).
                                  # 24h <= min_train (48h): todos los orígenes del backtest
