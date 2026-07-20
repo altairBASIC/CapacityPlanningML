@@ -102,6 +102,39 @@ backtest:
   cost_incident: 5.0           # costo RELATIVO de una saturacion no anticipada
   cost_planned_action: 1.0     # costo RELATIVO de una accion planificada (alerta atendida)
 
+# --- Política de alertas (Fase 8) ---
+# Capa de DECISIÓN sobre las predicciones existentes (src/alerting.py): no
+# toca modelos ni entrenamiento. Dos reglas, en orden de PRECEDENCIA:
+#   1. Segmentación estructural: si la media móvil del uso REAL ya supera
+#      structural_threshold, el sistema va a "remediación estructural" y no
+#      se enruta al pipeline predictivo (ya no es un problema de forecasting).
+#   2. Histéresis de doble umbral con estado para el resto, contra el
+#      flickering de recursos pegados al umbral.
+# El umbral de activación (t_high) NO es un campo de esta sección: espeja
+# inference.saturation_threshold por construcción, para que la histéresis
+# active exactamente donde el backtest mide saturación (una sola fuente de
+# verdad: la histéresis solo QUITA alertas por flickering, nunca cambia el
+# criterio de activación).
+alerting:
+  t_low: 80.0                     # umbral de desactivación (%): en alarma, la predicción p90 debe
+                                  # caer POR DEBAJO de t_low para volver a "normal" y poder
+                                  # re-alertar. El gap (saturation_threshold - t_low) es el
+                                  # trade-off estabilidad vs. latencia de re-detección
+                                  # (ver docstring de src/alerting.py).
+  structural_threshold: 90.0      # media móvil >= esto -> "remediación estructural". Es un valor
+                                  # de NEGOCIO (decisión de capacidad), no estadístico; como
+                                  # alternativa exploratoria, suggest_structural_threshold()
+                                  # deriva un percentil de la distribución del clúster.
+  structural_window_periods: 30   # ventana de la media móvil (períodos = DÍAS aquí): 30 días
+                                  # sostenidos definen "crónico". Sin ventana completa no se
+                                  # clasifica como estructural.
+  structural_threshold_sweep:     # análisis de sensibilidad (Fase 8.3): umbrales a barrer para
+    - 90.0                        # mostrar cómo structural_threshold reparte el clúster entre
+    - 91.0                        # pipeline predictivo y cola estructural. Solo análisis; el
+    - 92.0                        # valor operativo es structural_threshold.
+    - 93.0
+    - 94.0
+
 # --- Reproducibilidad ---
 reproducibility:
   random_seed: 42                           # semilla global (redundante con model.random_seed por claridad)

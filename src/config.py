@@ -171,6 +171,42 @@ class BacktestConfig:
 
 
 @dataclass(frozen=True)
+class AlertingConfig:
+    """
+    Política de alertas: histéresis + segmentación estructural (src/alerting.py).
+
+    t_high NO viene del YAML: espeja inference.saturation_threshold por
+    construcción. Una sola fuente de verdad para el punto de activación: la
+    histéresis activa exactamente donde el backtest mide saturación, así la
+    comparación de políticas es limpia (la histéresis solo quita alertas por
+    flickering, no cambia el criterio de activación).
+
+    t_low sí es un campo YAML y define el gap (trade-off estabilidad/latencia;
+    gap 0 degenera en umbral único). structural_threshold y
+    structural_window_periods controlan la segmentación estructural
+    pre-inferencia (media móvil del uso real).
+    """
+
+    t_high: float
+    t_low: float
+    structural_threshold: float
+    structural_window_periods: int
+    structural_threshold_sweep: list[float] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.t_low < self.t_high:
+            raise ValueError(
+                f"Histéresis mal configurada: t_low ({self.t_low}) debe ser "
+                f"estrictamente menor que t_high ({self.t_high})."
+            )
+        if self.structural_window_periods < 1:
+            raise ValueError(
+                f"structural_window_periods debe ser >= 1 "
+                f"(recibido: {self.structural_window_periods})."
+            )
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     """
     Configuración completa del experimento.
@@ -188,6 +224,7 @@ class ExperimentConfig:
     evaluation: EvalConfig
     inference: InferenceConfig
     backtest: BacktestConfig
+    alerting: AlertingConfig
     random_seed: int
     log_level: str
 
@@ -315,6 +352,18 @@ class ExperimentConfig:
             cost_planned_action=bt_raw.get("cost_planned_action", 1.0),
         )
 
+        alert_raw = raw.get("alerting", {})
+        alert_cfg = AlertingConfig(
+            # t_high espeja el umbral de saturación a propósito (ver docstring).
+            t_high=inf_cfg.saturation_threshold,
+            t_low=alert_raw.get("t_low", 80.0),
+            structural_threshold=alert_raw.get("structural_threshold", 90.0),
+            structural_window_periods=alert_raw.get("structural_window_periods", 30),
+            structural_threshold_sweep=alert_raw.get(
+                "structural_threshold_sweep", [90.0, 91.0, 92.0, 93.0, 94.0]
+            ),
+        )
+
         config = cls(
             paths=paths,
             data=data_cfg,
@@ -324,6 +373,7 @@ class ExperimentConfig:
             evaluation=eval_cfg,
             inference=inf_cfg,
             backtest=bt_cfg,
+            alerting=alert_cfg,
             random_seed=random_seed,
             log_level=log_level,
         )
